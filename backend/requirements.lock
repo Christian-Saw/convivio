@@ -1,0 +1,54 @@
+# Versions ÉPINGLÉES — c'est ce fichier qui doit être installé en production
+# et en CI. `requirements.txt` reste la déclaration d'intention (les bornes
+# basses acceptables) ; celui-ci fige la résolution réelle.
+#
+# Pourquoi
+# --------
+# `requirements.txt` n'utilisait que des `>=`. Deux conséquences, toutes deux
+# sérieuses pour un SaaS qui manipule des données personnelles :
+#
+#   1. **Le build n'est pas reproductible.** Deux `docker build` à un mois
+#      d'écart n'installent pas le même code. Un incident de production ne peut
+#      alors pas être rejoué à l'identique, et « ça marchait la semaine
+#      dernière » devient invérifiable.
+#   2. **La chaîne d'approvisionnement est ouverte.** Une version compromise
+#      publiée en amont entre directement en production au prochain build, sans
+#      qu'aucune revue n'ait eu lieu. C'est le scénario le plus courant des
+#      compromissions récentes de l'écosystème Python et npm.
+#
+# Mise à jour
+# -----------
+# Volontaire, jamais subie. On relève une version, on relance la suite de
+# tests et `pip-audit`, on commite le changement — il est alors visible dans
+# l'historique, comme n'importe quelle modification de code.
+#
+#     pip install -r requirements.lock
+#     pip-audit -r requirements.lock
+
+alembic==1.18.4
+boto3==1.43.21
+Flask==3.1.2
+flask-cors==6.0.2
+Flask-Limiter==4.1.1
+fpdf2==2.8.7
+gunicorn==26.0.0
+openpyxl==3.1.5
+pdfplumber==0.11.9
+pillow==12.1.1
+psycopg[binary]==3.3.4
+qrcode==8.2
+redis==8.0.0
+requests==2.32.5
+sentry-sdk[flask]==2.61.1
+SQLAlchemy==2.0.50
+
+# Rendu de la carte en arabe. Ces deux paquets ne sont PAS installés dans
+# l'environnement de développement Windows — versions relevées le 2026-08-04
+# depuis une image `python:3.11-slim` propre, la même base que le Dockerfile.
+#
+# ⚠ Conséquence à garder en tête : la suite de tests locale passe SANS eux,
+# donc le chemin de rendu arabe n'est jamais exercé hors Docker. Un test qui
+# ne peut pas échouer localement finira par casser en production sans que
+# personne ne s'en aperçoive avant un client arabophone.
+arabic-reshaper==3.0.1
+python-bidi==0.6.11

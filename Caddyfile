@@ -1,0 +1,90 @@
+# Caddy — reverse-proxy avec HTTPS automatique (Let's Encrypt).
+# Le domaine et l'e-mail viennent des variables d'environnement du conteneur.
+
+{
+	email {$ACME_EMAIL}
+}
+
+{$DOMAIN} {
+	encode gzip zstd
+
+	# En-têtes de sécurité.
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "SAMEORIGIN"
+		Referrer-Policy "strict-origin-when-cross-origin"
+
+		# Isolation d'origine (durci 2026-07-31).
+		# COOP : une fenêtre ouverte depuis chez nous ne garde pas de poignée
+		# vers notre contexte. CORP : nos images ne peuvent pas être embarquées
+		# par un site tiers — c'est la protection du CONTENU des mariés (les
+		# photos de leur fête), pas seulement celle du code.
+		Cross-Origin-Opener-Policy "same-origin"
+		Cross-Origin-Resource-Policy "same-site"
+
+		# Content-Security-Policy : défense en profondeur contre le XSS.
+		#
+		# Durci (2026-07-31) : `img-src https:` autorisait N'IMPORTE QUELLE
+		# image de N'IMPORTE QUEL site. C'est le vecteur classique
+		# d'exfiltration discrète — une balise <img> injectée fait sortir des
+		# données dans une URL, sans jamais exécuter de script.
+		#
+		# Vérifié avant de resserrer : la carte du sélecteur de lieu est une
+		# IFRAME vers openstreetmap.org (couverte par `frame-src`), pas des
+		# tuiles chargées en images — aucune origine de tuiles n'est donc
+		# nécessaire ici. Toutes nos images (galerie, invitations, pagnes) sont
+		# servies par notre propre API. Restent `data:`/`blob:` pour l'aperçu
+		# local d'une photo avant envoi.
+		#
+		# `form-action 'self'` : même une injection réussie ne peut pas
+		# rediriger un formulaire de connexion vers un serveur tiers.
+		Content-Security-Policy "default-src 'self'; script-src 'self' https://analytics.{$DOMAIN} https://*.contentsquare.net; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: blob: https://*.contentsquare.net; connect-src 'self' https://nominatim.openstreetmap.org https://analytics.{$DOMAIN} https://*.contentsquare.net; worker-src 'self' blob:; frame-src https://www.openstreetmap.org; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'; upgrade-insecure-requests"
+
+		# Désactive les fonctionnalités navigateur non utilisées (la caméra reste
+		# autorisée en same-origin pour le scanner du jour J).
+		Permissions-Policy "camera=(self), microphone=(), geolocation=(), payment=(), usb=(), browsing-topics=()"
+		-Server
+	}
+
+	# RFC 9116 : canal de divulgation responsable. Un chercheur qui trouve une
+	# faille doit savoir à qui parler AVANT de la publier — sans ce fichier,
+	# il publie ou il vend.
+	handle /.well-known/security.txt {
+		header Content-Type "text/plain; charset=utf-8"
+        respond `Contact: mailto:{$ACME_EMAIL}
+Preferred-Languages: fr, en
+Canonical: https://{$DOMAIN}/.well-known/security.txt
+
+# Merci de nous laisser un delai raisonnable avant toute publication.
+# Ce service heberge des donnees personnelles d'invites de mariage :
+# merci de ne PAS exfiltrer de donnees pour demontrer une faille.
+# Un compte de demonstration peut etre fourni sur demande.
+` 200
+	}
+
+	# Tout le trafic va vers le conteneur frontend (nginx),
+	# qui sert l'app et relaie /api vers le backend.
+	reverse_proxy frontend:80
+}
+
+# Tableau de bord analytics (Umami) sur un sous-domaine dédié.
+#
+# Il porte SA PROPRE politique, plus stricte : c'est une console
+# d'administration. Elle n'a aucune raison d'être encadrée dans une page
+# tierce, ni de laisser fuiter un référent. Un sous-domaine sans en-têtes
+# propres est le maillon faible classique d'un `includeSubDomains`.
+analytics.{$DOMAIN} {
+	encode gzip
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "no-referrer"
+		Cross-Origin-Opener-Policy "same-origin"
+		Cross-Origin-Resource-Policy "same-origin"
+		Permissions-Policy "camera=(), microphone=(), geolocation=(), payment=(), usb=(), browsing-topics=()"
+		-Server
+	}
+	reverse_proxy umami:3000
+}

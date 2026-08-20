@@ -1,0 +1,41 @@
+# Secrets — ne jamais committer
+.env
+.env.local
+
+# Données personnelles / bases locales — ne jamais committer (SEC-02 / N3)
+# Dossiers entiers exclus : purgés de l'historique le 2026-07-09 (git filter-repo)
+data/
+output/
+
+# Python
+__pycache__/
+*.pyc
+backend/.venv/
+backend/dev_multitenant.db
+backend/storage/
+backend/storage_design/
+
+# Node / build
+frontend/node_modules/
+frontend/dist/
+rendu/node_modules/
+
+# Sorties du test de fumée : régénérées à chaque exécution, jamais lues par
+# personne d'autre que l'œil qui vient de les produire.
+sortie_fumee/
+
+# En revanche `references_rendu/` EST versionné, et ce n'est pas un oubli :
+# c'est la non-régression visuelle (ADR-004 §13). Une référence hors de git ne
+# protège que la machine qui l'a produite.
+
+# Sauvegardes
+backups/
+*.sql.gz
+*.tgz
+
+# Assets vidéo (lourds — on garde la structure et le README, pas les médias)
+video/**
+!video/
+!video/**/
+!video/README.md
+!video/**/.gitkeep

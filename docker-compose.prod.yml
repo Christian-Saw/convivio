@@ -1,0 +1,273 @@
+# ==========================================================================
+# Convivio — déploiement de PRODUCTION (VPS + Docker + Caddy)
+# Lancer :  docker compose -f docker-compose.prod.yml up -d --build
+# Prérequis : un fichier .env rempli (voir .env.production.example) contenant
+# au minimum DOMAIN, ACME_EMAIL, DB_PASSWORD, APP_SECRET_KEY, et les clés Stripe.
+# ==========================================================================
+services:
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: convivio
+      POSTGRES_USER: convivio
+      POSTGRES_PASSWORD: ${DB_PASSWORD}
+    volumes:
+      - db_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U convivio"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+
+  # --- Analytics respectueux de la vie privée (Umami) ---
+  umami-db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: umami
+      POSTGRES_USER: umami
+      POSTGRES_PASSWORD: ${UMAMI_DB_PASSWORD}
+    volumes:
+      - umami_db_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U umami"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  umami:
+    image: ghcr.io/umami-software/umami:postgresql-latest
+    restart: unless-stopped
+    environment:
+      DATABASE_URL: postgresql://umami:${UMAMI_DB_PASSWORD}@umami-db:5432/umami
+      DATABASE_TYPE: postgresql
+      APP_SECRET: ${UMAMI_SECRET}
+    depends_on:
+      umami-db:
+        condition: service_healthy
+
+  backend:
+    build:
+      # Contexte à la racine, comme `rendu` : le backend a besoin de
+      # `polices/`, `ornements/` et `modeles/`, qui sont la source unique
+      # partagée avec le service de rendu. `carte_document` les lit à l'import
+      # et lève si elles manquent — sans elles, le backend ne démarre pas du
+      # tout. Voir backend/Dockerfile.
+      context: .
+      dockerfile: backend/Dockerfile
+    restart: unless-stopped
+    environment:
+      APP_ENV: production
+      DATABASE_URL: postgresql://convivio:${DB_PASSWORD}@db:5432/convivio
+      RATE_LIMIT_STORAGE_URI: redis://redis:6379
+      APP_SECRET_KEY: ${APP_SECRET_KEY}
+      PUBLIC_BASE_URL: https://${DOMAIN}
+      CORS_ORIGINS: https://${DOMAIN}
+      # Paiement
+      STRIPE_SECRET_KEY: ${STRIPE_SECRET_KEY:-}
+      STRIPE_WEBHOOK_SECRET: ${STRIPE_WEBHOOK_SECRET:-}
+      STRIPE_PRICE_MOIS: ${STRIPE_PRICE_MOIS:-}
+      STRIPE_PRICE_AN: ${STRIPE_PRICE_AN:-}
+      CINETPAY_API_KEY: ${CINETPAY_API_KEY:-}
+      CINETPAY_SITE_ID: ${CINETPAY_SITE_ID:-}
+      DEVISE: ${DEVISE:-XOF}
+      # E-mail transactionnel
+      MAIL_BACKEND: ${MAIL_BACKEND:-smtp}
+      MAIL_FROM: ${MAIL_FROM:-no-reply@${DOMAIN}}
+      BREVO_API_KEY: ${BREVO_API_KEY:-}
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-587}
+      SMTP_USER: ${SMTP_USER:-}
+      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+      # Observabilité
+      SENTRY_DSN: ${SENTRY_DSN:-}
+      # Stockage
+      STORAGE_DIR: /data/storage
+      STORAGE_BACKEND: ${STORAGE_BACKEND:-local}
+      S3_BUCKET: ${S3_BUCKET:-}
+      S3_ENDPOINT_URL: ${S3_ENDPOINT_URL:-}
+      S3_REGION: ${S3_REGION:-auto}
+      S3_ACCESS_KEY: ${S3_ACCESS_KEY:-}
+      S3_SECRET_KEY: ${S3_SECRET_KEY:-}
+      # --- Mur de Souvenirs (ADR-003) — dormant tant que le flag = 0 ---
+      MUR_SOUVENIRS_ACTIF: ${MUR_SOUVENIRS_ACTIF:-0}
+      GELATO_API_KEY: ${GELATO_API_KEY:-}
+      LIVRE_PRIX_CAD: ${LIVRE_PRIX_CAD:-89}
+      LIVRE_PRIX_USD: ${LIVRE_PRIX_USD:-69}
+      LIVRE_PRIX_EUR: ${LIVRE_PRIX_EUR:-59}
+      # --- Purge RGPD post-événement (N4) — durées de conservation en mois ---
+      PURGE_INVITES_MOIS: ${PURGE_INVITES_MOIS:-6}
+      PURGE_PHOTOS_MOIS: ${PURGE_PHOTOS_MOIS:-13}
+      PURGE_AVERTISSEMENT_JOURS: ${PURGE_AVERTISSEMENT_JOURS:-14}
+      # --- Frais de cagnotte — la seule chose qui coûte de l'argent réel ---
+      # Ces taux DOIVENT être réglables sans reconstruire l'image : le jour où
+      # Stripe change sa grille, ou révèle un écart (un relevé à 120,90 $ pour
+      # 125 $ encaissés fait ~3,3 %, pas les 2,9 % affichés), on corrige le
+      # `.env` et on relance. Sans ces lignes, config.py retombait sur ses
+      # valeurs par défaut quoi qu'on écrive — la plateforme repartait à perte
+      # en silence. Vérifier ces taux sur le VRAI relevé, pas sur la grille
+      # publique : elle ignore la conversion de devise et les cartes étrangères.
+      FRAIS_POURCENT_CAD: ${FRAIS_POURCENT_CAD:-0.029}
+      FRAIS_POURCENT_USD: ${FRAIS_POURCENT_USD:-0.029}
+      FRAIS_POURCENT_EUR: ${FRAIS_POURCENT_EUR:-0.015}
+      FRAIS_POURCENT_XOF: ${FRAIS_POURCENT_XOF:-0.035}
+      FRAIS_POURCENT_DEFAUT: ${FRAIS_POURCENT_DEFAUT:-0.029}
+      FRAIS_FIXE_CAD: ${FRAIS_FIXE_CAD:-0.30}
+      FRAIS_FIXE_USD: ${FRAIS_FIXE_USD:-0.30}
+      FRAIS_FIXE_EUR: ${FRAIS_FIXE_EUR:-0.25}
+      FRAIS_FIXE_XOF: ${FRAIS_FIXE_XOF:-0}
+      FRAIS_FIXE_DEFAUT: ${FRAIS_FIXE_DEFAUT:-0.30}
+      COMMISSION_POURCENT: ${COMMISSION_POURCENT:-0}
+      # --- Interrupteurs de fonctionnalité ---
+      # Sans ces deux lignes, les allumer dans .env ne faisait rien : le
+      # déployeur avertissait sur un drapeau sans effet, ce qui est pire que
+      # pas d'avertissement du tout.
+      CARTON_ACTIF: ${CARTON_ACTIF:-0}
+      CARTON_GELATO_UID: ${CARTON_GELATO_UID:-}
+      CARTON_PRIX_CAD: ${CARTON_PRIX_CAD:-0}
+      CARTON_PRIX_USD: ${CARTON_PRIX_USD:-0}
+      CARTON_PRIX_EUR: ${CARTON_PRIX_EUR:-0}
+      LIVRAISON_PRO_ACTIF: ${LIVRAISON_PRO_ACTIF:-0}
+      LIVRAISON_MAX_PHOTOS: ${LIVRAISON_MAX_PHOTOS:-300}
+      LIVRAISON_MAX_UPLOAD: ${LIVRAISON_MAX_UPLOAD:-31457280}
+      # Studio de cartes (ADR-004). ÉTEINT par défaut, même discipline que les
+      # deux drapeaux ci-dessus : on n'ouvre pas aux organisateurs une
+      # fonctionnalité dont la dépendance d'exploitation (le conteneur `rendu`,
+      # Node + Cairo) n'a pas encore tenu une semaine ici.
+      STUDIO_ACTIF: ${STUDIO_ACTIF:-0}
+      # Le nom du service dans ce fichier. Écrit explicitement pour que la
+      # dépendance se voie en lisant le compose, et non seulement en lisant
+      # la valeur par défaut de config.py.
+      URL_RENDU: ${URL_RENDU:-http://rendu:5001}
+      DELAI_RENDU_S: ${DELAI_RENDU_S:-30}
+      # --- Limites, à resserrer pendant un incident sans redéployer ---
+      MAX_UPLOAD: ${MAX_UPLOAD:-12582912}
+      RATE_LIMIT_DEFAUT: ${RATE_LIMIT_DEFAUT:-1200 per hour}
+      RATE_LIMIT_AUTH: ${RATE_LIMIT_AUTH:-10 per minute}
+      RATE_LIMIT_SCAN: ${RATE_LIMIT_SCAN:-120 per minute}
+      RATE_LIMIT_UPLOAD: ${RATE_LIMIT_UPLOAD:-30 per minute}
+      RATE_LIMIT_CODES: ${RATE_LIMIT_CODES:-10 per minute}
+      MODERATION_IMAGES: ${MODERATION_IMAGES:-}
+      ADMIN_EMAIL: ${ADMIN_EMAIL:-}
+      # ALLOW_MEMORY_RATE_LIMIT n'est DÉLIBÉRÉMENT pas exposé ici. C'est la
+      # trappe qui laisse démarrer sans Redis, avec un compteur par worker —
+      # donc une limitation trois fois plus permissive qu'annoncée. Elle doit
+      # rester un geste conscient, pas une variable qu'on hérite d'un .env.
+    volumes:
+      - storage_data:/data/storage
+    # Le backend est le SEUL à joindre le service de rendu. `default` doit être
+    # listé explicitement : dès qu'un service déclare ses réseaux, il quitte le
+    # réseau par défaut — et le backend a besoin d'Internet (Stripe, Brevo,
+    # CinetPay, R2).
+    networks:
+      - default
+      - rendu_net
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_started
+    # ⚠ NE PAS repasser à un scalaire YAML « > » ici.
+    # Le bloc replié conserve les retours à la ligne des lignes PLUS indentées :
+    # `sh` recevait donc un script de trois lignes et exécutait la troisième
+    # comme une commande à part. Résultat, gunicorn démarrait SANS
+    # --access-logfile : aucun journal d'accès HTTP en production, découvert le
+    # 2026-08-04 en montant la pile pour de vrai. La forme liste ci-dessous est
+    # sans ambiguïté possible.
+    command:
+      - sh
+      - -c
+      - alembic upgrade head && exec gunicorn 'app:create_app()' --bind 0.0.0.0:5000
+        --workers 3 --timeout 120 --access-logfile - --error-logfile -
+        --capture-output --log-level info
+
+  # Service de rendu des cartes (ADR-004). Il compose la ZONE D'ANNONCE et
+  # rien d'autre : le QR signé est tamponné après, par Pillow, côté backend.
+  #
+  # Tout ce qui suit fait du confinement une contrainte et non une intention.
+  # Ce service est la dépendance la plus large du projet — 68 paquets et un
+  # binaire natif — et c'est la seule raison pour laquelle on l'enferme ainsi.
+  rendu:
+    build:
+      # Contexte à la racine : l'image a besoin de `rendu/` ET de `polices/`,
+      # qui est la source unique partagée avec le backend.
+      context: .
+      dockerfile: rendu/Dockerfile
+    restart: unless-stopped
+    # AUCUN port publié. Joignable seulement depuis le backend, par le réseau
+    # interne de compose. Il n'a rien à dire à Internet, et réciproquement.
+    expose:
+      - "5001"
+    # Réseau `rendu_net`, déclaré `internal` en bas de fichier : aucune route
+    # vers l'extérieur. Un service de rendu qui pourrait aller chercher une
+    # image serait un service dont on ne contrôle plus les requêtes sortantes
+    # (SSRF). Les images lui arrivent en base64, par le backend.
+    #
+    # ⚠ L'isolement tient à CETTE ligne. Ajouter `rendu` au réseau par défaut
+    # « pour déboguer » lui rendrait Internet, et la garantie tomberait sans
+    # qu'aucun test ne le dise.
+    networks:
+      - rendu_net
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m,mode=1777
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    # Un document pathologique ne doit pas emporter la machine avec lui :
+    # 300 rendus par événement passent par ce conteneur.
+    mem_limit: 768m
+    pids_limit: 256
+    environment:
+      PORT: "5001"
+      DOSSIER_POLICES: /app/polices
+      MAX_OCTETS: "8388608"
+      DELAI_MS: "20000"
+
+  frontend:
+    build:
+      context: ./frontend
+      args:
+        VITE_API_URL: ""   # même origine : Caddy/nginx relaient /api
+        VITE_UMAMI_SRC: ${VITE_UMAMI_SRC:-}
+        VITE_UMAMI_WEBSITE_ID: ${VITE_UMAMI_WEBSITE_ID:-}
+    restart: unless-stopped
+    depends_on:
+      - backend
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      DOMAIN: ${DOMAIN}
+      ACME_EMAIL: ${ACME_EMAIL}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      - frontend
+
+networks:
+  # Réseau sans passerelle : les conteneurs qui n'y sont QUE ne peuvent joindre
+  # ni Internet, ni les autres réseaux. C'est ce qui rend le confinement du
+  # service de rendu réel plutôt que déclaratif (ADR-004 §2.1).
+  rendu_net:
+    internal: true
+
+volumes:
+  db_data:
+  storage_data:
+  caddy_data:
+  caddy_config:
+  umami_db_data:

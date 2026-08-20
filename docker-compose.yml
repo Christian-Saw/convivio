@@ -1,0 +1,64 @@
+# Lance toute la plateforme en local (ou sur un VPS) en une commande :
+#   docker compose up --build
+# Front : http://localhost:8080   |   API : http://localhost:8080/api
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: mariage
+      POSTGRES_USER: mariage
+      POSTGRES_PASSWORD: ${DB_PASSWORD:-mariage_dev}
+    volumes:
+      - db_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U mariage"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  backend:
+    build:
+      # Contexte à la racine : le backend a besoin de `polices/`,
+      # `ornements/` et `modeles/`. Voir backend/Dockerfile.
+      context: .
+      dockerfile: backend/Dockerfile
+    environment:
+      APP_ENV: production
+      DATABASE_URL: postgresql://mariage:${DB_PASSWORD:-mariage_dev}@db:5432/mariage
+      APP_SECRET_KEY: ${APP_SECRET_KEY:-change-moi-en-prod}
+      PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-http://localhost:8080}
+      CORS_ORIGINS: ${CORS_ORIGINS:-*}
+      CINETPAY_API_KEY: ${CINETPAY_API_KEY:-}
+      CINETPAY_SITE_ID: ${CINETPAY_SITE_ID:-}
+      STORAGE_DIR: /data/storage
+      # Stockage : "local" (volume ci-dessous) ou "s3" (renseigner les S3_*).
+      STORAGE_BACKEND: ${STORAGE_BACKEND:-local}
+      S3_BUCKET: ${S3_BUCKET:-}
+      S3_ENDPOINT_URL: ${S3_ENDPOINT_URL:-}
+      S3_REGION: ${S3_REGION:-auto}
+      S3_ACCESS_KEY: ${S3_ACCESS_KEY:-}
+      S3_SECRET_KEY: ${S3_SECRET_KEY:-}
+    volumes:
+      - storage_data:/data/storage
+    depends_on:
+      db:
+        condition: service_healthy
+    # Applique les migrations Alembic puis lance gunicorn
+    command: >
+      sh -c "alembic upgrade head &&
+             gunicorn 'app:create_app()' --bind 0.0.0.0:5000 --workers 2 --timeout 120
+             --access-logfile - --error-logfile - --capture-output --log-level info"
+
+  frontend:
+    build:
+      context: ./frontend
+      args:
+        VITE_API_URL: ""   # API sur la même origine (nginx relaie /api)
+    ports:
+      - "8080:80"
+    depends_on:
+      - backend
+
+volumes:
+  db_data:
+  storage_data:
